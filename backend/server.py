@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Request, Response, Header
+from fastapi import FastAPI, HTTPException, Request, Response, Header, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List
@@ -10,7 +10,6 @@ from dotenv import load_dotenv
 import base64
 import httpx
 from emergentintegrations.llm.chat import LlmChat, UserMessage
-from emergentintegrations.llm.openai.image_generation import OpenAIImageGeneration
 
 def ensure_timezone_aware(dt):
     """Ensure datetime is timezone-aware (UTC)"""
@@ -34,69 +33,45 @@ app.add_middleware(
 # MongoDB setup
 MONGO_URL = os.getenv("MONGO_URL", "mongodb://localhost:27017")
 client = AsyncIOMotorClient(MONGO_URL)
-db = client.meme_app
+db = client.calorie_app
 
 # Collections
-memes_collection = db.memes
+meals_collection = db.meals
 users_collection = db.users
 sessions_collection = db.sessions
-templates_collection = db.templates
+goals_collection = db.goals
 
 # Get Emergent LLM Key
 EMERGENT_LLM_KEY = os.getenv("EMERGENT_LLM_KEY", "")
 
 # Pydantic models
-class GenerateCaptionRequest(BaseModel):
-    topic: str
-    language: str  # 'tr' or 'en'
-    user_identifier: str  # email or device_id
-    template_id: Optional[str] = None
-
-class GenerateFullMemeRequest(BaseModel):
-    topic: str
-    language: str
-    user_identifier: str
-
-class SaveMemeRequest(BaseModel):
-    user_identifier: str
-    caption: str
+class ScanFoodRequest(BaseModel):
     image_base64: str
-    meme_type: str  # 'template' or 'ai_full'
-    language: str
-    template_id: Optional[str] = None
+    user_identifier: str  # email or device_id
+    language: str  # 'tr' or 'en'
 
-# Popular meme templates
-MEME_TEMPLATES = [
-    {"id": "drake", "name": "Drake Hotline Bling", "image_url": "https://i.imgflip.com/30b1gx.jpg"},
-    {"id": "distracted", "name": "Distracted Boyfriend", "image_url": "https://i.imgflip.com/1ur9b0.jpg"},
-    {"id": "change_mind", "name": "Change My Mind", "image_url": "https://i.imgflip.com/24y43o.jpg"},
-    {"id": "two_buttons", "name": "Two Buttons", "image_url": "https://i.imgflip.com/1g8my4.jpg"},
-    {"id": "running_away", "name": "Running Away Balloon", "image_url": "https://i.imgflip.com/261o3j.jpg"},
-    {"id": "success_kid", "name": "Success Kid", "image_url": "https://i.imgflip.com/1bhk.jpg"},
-    {"id": "uno_reverse", "name": "UNO Draw 25", "image_url": "https://i.imgflip.com/3lmzyx.jpg"},
-    {"id": "waiting", "name": "Waiting Skeleton", "image_url": "https://i.imgflip.com/2fm6x.jpg"},
-]
+class SaveMealRequest(BaseModel):
+    user_identifier: str
+    food_name: str
+    calories: int
+    protein: float
+    carbs: float
+    fat: float
+    image_base64: str
+    meal_type: str  # breakfast, lunch, dinner, snack
 
-@app.on_event("startup")
-async def startup_db():
-    """Initialize templates in database"""
-    existing = await templates_collection.count_documents({})
-    if existing == 0:
-        await templates_collection.insert_many(MEME_TEMPLATES)
+class SetGoalRequest(BaseModel):
+    user_identifier: str
+    daily_calorie_goal: int
+    goal_type: str  # lose, maintain, gain
 
 @app.get("/")
 async def root():
-    return {"message": "AI Meme Generator API", "version": "1.0"}
+    return {"message": "Calorie Scanner API", "version": "1.0"}
 
-@app.get("/api/templates")
-async def get_templates():
-    """Get all meme templates"""
-    templates = await templates_collection.find({}, {"_id": 0}).to_list(length=100)
-    return {"templates": templates}
-
-@app.post("/api/memes/generate-caption")
-async def generate_caption(request: GenerateCaptionRequest):
-    """Generate AI caption for meme"""
+@app.post("/api/scan-food")
+async def scan_food(request: ScanFoodRequest):
+    """Analyze food photo and return calorie information"""
     try:
         # Check user limits
         user = await users_collection.find_one({"$or": [
@@ -108,234 +83,269 @@ async def generate_caption(request: GenerateCaptionRequest):
             # Create guest user
             user = {
                 "device_id": request.user_identifier,
-                "daily_count": 0,
+                "daily_scan_count": 0,
                 "is_premium": False,
-                "last_reset": datetime.now(timezone.utc)
+                "last_reset": datetime.now(timezone.utc),
+                "created_at": datetime.now(timezone.utc)
             }
             await users_collection.insert_one(user)
         
         # Reset daily count if needed
         last_reset = ensure_timezone_aware(user.get("last_reset"))
         if last_reset and datetime.now(timezone.utc) - last_reset > timedelta(days=1):
-                await users_collection.update_one(
-                    {"_id": user["_id"]},
-                    {"$set": {"daily_count": 0, "last_reset": datetime.now(timezone.utc)}}
-                )
-                user["daily_count"] = 0
+            await users_collection.update_one(
+                {"_id": user["_id"]},
+                {"$set": {"daily_scan_count": 0, "last_reset": datetime.now(timezone.utc)}}
+            )
+            user["daily_scan_count"] = 0
         
         # Check limits (5 for free users)
-        if not user.get("is_premium", False) and user.get("daily_count", 0) >= 5:
+        if not user.get("is_premium", False) and user.get("daily_scan_count", 0) >= 5:
             raise HTTPException(
                 status_code=429,
-                detail="Günlük limit aşıldı! Premium üyelik ile sınırsız meme oluşturun." if request.language == "tr" 
-                else "Daily limit reached! Get Premium for unlimited memes."
+                detail="Günlük limit aşıldı! Premium üyelik ile sınırsız tarama yapın." if request.language == "tr"
+                else "Daily limit reached! Get Premium for unlimited scans."
             )
         
-        # Generate caption
+        # Analyze food with AI
         system_message = (
-            "Sen viral meme caption'ları yazan bir AI'sın. Komik, kısa ve çarpıcı meme yazıları oluşturuyorsun. "
-            "Maksimum 50 kelime."
+            "Sen bir beslenme uzmanısın. Yemek fotoğraflarından kalori ve besin değerlerini tahmin ediyorsun. "
+            "Yanıtın JSON formatında olmalı: {\"food_name\": \"yemek adı\", \"calories\": 450, \"protein\": 25, \"carbs\": 40, \"fat\": 15, \"serving_size\": \"1 porsiyon\"}"
         ) if request.language == "tr" else (
-            "You are an AI that creates viral meme captions. You write funny, short, and punchy meme text. "
-            "Maximum 50 words."
+            "You are a nutrition expert. You estimate calories and nutritional values from food photos. "
+            "Your response must be in JSON format: {\"food_name\": \"food name\", \"calories\": 450, \"protein\": 25, \"carbs\": 40, \"fat\": 15, \"serving_size\": \"1 serving\"}"
         )
         
         chat = LlmChat(
             api_key=EMERGENT_LLM_KEY,
-            session_id=f"meme_{request.user_identifier}_{datetime.now(timezone.utc).timestamp()}",
+            session_id=f"food_{request.user_identifier}_{datetime.now(timezone.utc).timestamp()}",
             system_message=system_message
         ).with_model("openai", "gpt-4o-mini")
         
-        user_message = UserMessage(
-            text=f"Konu: {request.topic}\n\nBu konu hakkında komik bir meme caption'ı yaz." if request.language == "tr"
-            else f"Topic: {request.topic}\n\nWrite a funny meme caption about this topic."
+        prompt = (
+            "Bu yemek fotoğrafına bakarak:\n"
+            "1. Yemeğin adını söyle\n"
+            "2. Tahmini kaloriyi hesapla\n"
+            "3. Protein, karbonhidrat ve yağ miktarlarını (gram olarak) tahmin et\n"
+            "4. Porsiyon büyüklüğünü belirt\n\n"
+            "Yanıtını sadece JSON formatında ver, başka açıklama ekleme."
+        ) if request.language == "tr" else (
+            "Looking at this food photo:\n"
+            "1. Identify the food name\n"
+            "2. Estimate the calories\n"
+            "3. Estimate protein, carbs, and fat (in grams)\n"
+            "4. Specify serving size\n\n"
+            "Respond only in JSON format, no other explanation."
         )
         
-        caption = await chat.send_message(user_message)
+        user_message = UserMessage(
+            text=prompt,
+            images=[request.image_base64]
+        )
+        
+        response = await chat.send_message(user_message)
+        
+        # Parse JSON response
+        import json
+        try:
+            # Clean response (remove markdown code blocks if present)
+            response_text = response.strip()
+            if response_text.startswith("```"):
+                response_text = response_text.split("```")[1]
+                if response_text.startswith("json"):
+                    response_text = response_text[4:]
+            response_text = response_text.strip()
+            
+            food_data = json.loads(response_text)
+        except:
+            # Fallback parsing
+            food_data = {
+                "food_name": "Unknown Food" if request.language == "en" else "Bilinmeyen Yemek",
+                "calories": 0,
+                "protein": 0,
+                "carbs": 0,
+                "fat": 0,
+                "serving_size": "1 serving" if request.language == "en" else "1 porsiyon"
+            }
         
         # Update user count
         await users_collection.update_one(
             {"_id": user["_id"]},
-            {"$inc": {"daily_count": 1}}
+            {"$inc": {"daily_scan_count": 1}}
         )
         
         return {
             "success": True,
-            "caption": caption.strip(),
-            "remaining_memes": 4 - user.get("daily_count", 0) if not user.get("is_premium", False) else -1
+            "food_name": food_data.get("food_name", "Unknown"),
+            "calories": food_data.get("calories", 0),
+            "protein": food_data.get("protein", 0),
+            "carbs": food_data.get("carbs", 0),
+            "fat": food_data.get("fat", 0),
+            "serving_size": food_data.get("serving_size", "1 portion"),
+            "remaining_scans": 4 - user.get("daily_scan_count", 0) if not user.get("is_premium", False) else -1
         }
     
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Caption generation error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Food scan error: {str(e)}")
 
-@app.post("/api/memes/generate-full")
-async def generate_full_meme(request: GenerateFullMemeRequest):
-    """Generate full AI meme (image + caption)"""
+@app.post("/api/meals/save")
+async def save_meal(request: SaveMealRequest):
+    """Save meal to history"""
     try:
-        # Check user limits
-        user = await users_collection.find_one({"$or": [
-            {"email": request.user_identifier},
-            {"device_id": request.user_identifier}
-        ]})
-        
-        if not user:
-            user = {
-                "device_id": request.user_identifier,
-                "daily_count": 0,
-                "is_premium": False,
-                "last_reset": datetime.now(timezone.utc)
-            }
-            await users_collection.insert_one(user)
-        
-        # Reset if needed
-        last_reset_2 = ensure_timezone_aware(user.get("last_reset"))
-        if last_reset_2 and datetime.now(timezone.utc) - last_reset_2 > timedelta(days=1):
-            await users_collection.update_one(
-                {"_id": user["_id"]},
-                {"$set": {"daily_count": 0, "last_reset": datetime.now(timezone.utc)}}
-            )
-            user["daily_count"] = 0
-        
-        # Check limits
-        if not user.get("is_premium", False) and user.get("daily_count", 0) >= 5:
-            raise HTTPException(
-                status_code=429,
-                detail="Günlük limit aşıldı!" if request.language == "tr" else "Daily limit reached!"
-            )
-        
-        # Generate caption first
-        caption_system = (
-            "Sen viral meme caption'ları yazan bir AI'sın. Komik, kısa ve internet kültürüne uygun yazılar oluşturuyorsun."
-        ) if request.language == "tr" else (
-            "You are an AI that creates viral meme captions. You write funny, short text that fits internet culture."
-        )
-        
-        chat = LlmChat(
-            api_key=EMERGENT_LLM_KEY,
-            session_id=f"meme_full_{request.user_identifier}_{datetime.now(timezone.utc).timestamp()}",
-            system_message=caption_system
-        ).with_model("openai", "gpt-4o-mini")
-        
-        caption_message = UserMessage(
-            text=f"Konu: {request.topic}\n\nBu konu hakkında komik bir meme caption'ı yaz (maksimum 40 kelime)."
-            if request.language == "tr" else 
-            f"Topic: {request.topic}\n\nWrite a funny meme caption about this (max 40 words)."
-        )
-        
-        caption = await chat.send_message(caption_message)
-        
-        # Generate image prompt
-        image_prompt_chat = LlmChat(
-            api_key=EMERGENT_LLM_KEY,
-            session_id=f"meme_img_{request.user_identifier}_{datetime.now(timezone.utc).timestamp()}",
-            system_message="You create DALL-E image prompts for meme images. Keep it simple, visual, and funny."
-        ).with_model("openai", "gpt-4o-mini")
-        
-        img_prompt_msg = UserMessage(
-            text=f"Create a SHORT DALL-E prompt (max 30 words) for a meme image about: {request.topic}\n"
-                 f"Caption will be: {caption.strip()}\n"
-                 f"Make it simple, funny, and meme-style visual."
-        )
-        
-        image_prompt = await image_prompt_chat.send_message(img_prompt_msg)
-        
-        # Generate image
-        image_gen = OpenAIImageGeneration(api_key=EMERGENT_LLM_KEY)
-        images = await image_gen.generate_images(
-            prompt=image_prompt.strip(),
-            model="gpt-image-1",
-            number_of_images=1
-        )
-        
-        if not images or len(images) == 0:
-            raise HTTPException(status_code=500, detail="Image generation failed")
-        
-        image_base64 = base64.b64encode(images[0]).decode('utf-8')
-        
-        # Update count
-        await users_collection.update_one(
-            {"_id": user["_id"]},
-            {"$inc": {"daily_count": 1}}
-        )
-        
-        return {
-            "success": True,
-            "caption": caption.strip(),
-            "image_base64": f"data:image/png;base64,{image_base64}",
-            "remaining_memes": 4 - user.get("daily_count", 0) if not user.get("is_premium", False) else -1
-        }
-    
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Meme generation error: {str(e)}")
-
-@app.post("/api/memes/save")
-async def save_meme(request: SaveMemeRequest):
-    """Save meme to gallery"""
-    try:
-        meme = {
+        meal = {
             "user_identifier": request.user_identifier,
-            "caption": request.caption,
+            "food_name": request.food_name,
+            "calories": request.calories,
+            "protein": request.protein,
+            "carbs": request.carbs,
+            "fat": request.fat,
             "image_base64": request.image_base64,
-            "meme_type": request.meme_type,
-            "language": request.language,
-            "template_id": request.template_id,
+            "meal_type": request.meal_type,
+            "date": datetime.now(timezone.utc).date().isoformat(),
             "created_at": datetime.now(timezone.utc)
         }
         
-        result = await memes_collection.insert_one(meme)
+        result = await meals_collection.insert_one(meal)
         
         return {
             "success": True,
-            "meme_id": str(result.inserted_id),
-            "message": "Meme kaydedildi!" if request.language == "tr" else "Meme saved!"
+            "meal_id": str(result.inserted_id),
+            "message": "Yemek kaydedildi!" if request.meal_type else "Meal saved!"
         }
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Save error: {str(e)}")
 
-@app.get("/api/memes/list/{user_identifier}")
-async def list_memes(user_identifier: str):
-    """List user's memes"""
+@app.get("/api/meals/list/{user_identifier}")
+async def list_meals(user_identifier: str, date: Optional[str] = None):
+    """List user's meals"""
     try:
-        memes = await memes_collection.find(
-            {"user_identifier": user_identifier}
-        ).sort("created_at", -1).to_list(length=100)
+        query = {"user_identifier": user_identifier}
         
-        meme_list = []
-        for meme in memes:
-            meme_list.append({
-                "id": str(meme["_id"]),
-                "caption": meme["caption"],
-                "image_base64": meme["image_base64"],
-                "meme_type": meme["meme_type"],
-                "language": meme["language"],
-                "created_at": meme["created_at"].isoformat()
+        if date:
+            query["date"] = date
+        else:
+            # Today's meals
+            query["date"] = datetime.now(timezone.utc).date().isoformat()
+        
+        meals = await meals_collection.find(query).sort("created_at", -1).to_list(length=100)
+        
+        meal_list = []
+        for meal in meals:
+            meal_list.append({
+                "id": str(meal["_id"]),
+                "food_name": meal["food_name"],
+                "calories": meal["calories"],
+                "protein": meal["protein"],
+                "carbs": meal["carbs"],
+                "fat": meal["fat"],
+                "image_base64": meal.get("image_base64", ""),
+                "meal_type": meal["meal_type"],
+                "date": meal["date"],
+                "created_at": meal["created_at"].isoformat()
             })
         
-        return {"memes": meme_list}
+        return {"meals": meal_list}
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"List error: {str(e)}")
 
-@app.delete("/api/memes/{meme_id}")
-async def delete_meme(meme_id: str):
-    """Delete a meme"""
+@app.get("/api/meals/history/{user_identifier}")
+async def get_meal_history(user_identifier: str, days: int = 7):
+    """Get meal history for last N days"""
     try:
-        result = await memes_collection.delete_one({"_id": ObjectId(meme_id)})
+        start_date = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
+        
+        meals = await meals_collection.find({
+            "user_identifier": user_identifier,
+            "date": {"$gte": start_date}
+        }).sort("created_at", -1).to_list(length=1000)
+        
+        # Group by date
+        history = {}
+        for meal in meals:
+            date = meal["date"]
+            if date not in history:
+                history[date] = {
+                    "date": date,
+                    "total_calories": 0,
+                    "total_protein": 0,
+                    "total_carbs": 0,
+                    "total_fat": 0,
+                    "meals_count": 0
+                }
+            
+            history[date]["total_calories"] += meal["calories"]
+            history[date]["total_protein"] += meal["protein"]
+            history[date]["total_carbs"] += meal["carbs"]
+            history[date]["total_fat"] += meal["fat"]
+            history[date]["meals_count"] += 1
+        
+        return {"history": list(history.values())}
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"History error: {str(e)}")
+
+@app.delete("/api/meals/{meal_id}")
+async def delete_meal(meal_id: str):
+    """Delete a meal"""
+    try:
+        result = await meals_collection.delete_one({"_id": ObjectId(meal_id)})
         
         if result.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="Meme not found")
+            raise HTTPException(status_code=404, detail="Meal not found")
         
-        return {"success": True, "message": "Meme deleted"}
+        return {"success": True, "message": "Meal deleted"}
     
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Delete error: {str(e)}")
+
+@app.post("/api/goals/set")
+async def set_goal(request: SetGoalRequest):
+    """Set user's daily calorie goal"""
+    try:
+        goal = {
+            "user_identifier": request.user_identifier,
+            "daily_calorie_goal": request.daily_calorie_goal,
+            "goal_type": request.goal_type,
+            "created_at": datetime.now(timezone.utc)
+        }
+        
+        # Upsert goal
+        await goals_collection.update_one(
+            {"user_identifier": request.user_identifier},
+            {"$set": goal},
+            upsert=True
+        )
+        
+        return {"success": True, "message": "Goal set successfully"}
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Goal setting error: {str(e)}")
+
+@app.get("/api/goals/{user_identifier}")
+async def get_goal(user_identifier: str):
+    """Get user's goal"""
+    try:
+        goal = await goals_collection.find_one({"user_identifier": user_identifier})
+        
+        if not goal:
+            return {
+                "daily_calorie_goal": 2000,
+                "goal_type": "maintain"
+            }
+        
+        return {
+            "daily_calorie_goal": goal["daily_calorie_goal"],
+            "goal_type": goal["goal_type"]
+        }
+    
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Goal fetch error: {str(e)}")
 
 @app.get("/api/user/stats/{user_identifier}")
 async def get_user_stats(user_identifier: str):
@@ -348,26 +358,36 @@ async def get_user_stats(user_identifier: str):
         
         if not user:
             return {
-                "daily_count": 0,
+                "daily_scan_count": 0,
                 "is_premium": False,
-                "remaining_memes": 5
+                "remaining_scans": 5
             }
         
         # Reset if needed
-        last_reset_2 = ensure_timezone_aware(user.get("last_reset"))
-        if last_reset_2 and datetime.now(timezone.utc) - last_reset_2 > timedelta(days=1):
+        last_reset = ensure_timezone_aware(user.get("last_reset"))
+        if last_reset and datetime.now(timezone.utc) - last_reset > timedelta(days=1):
             await users_collection.update_one(
                 {"_id": user["_id"]},
-                {"$set": {"daily_count": 0, "last_reset": datetime.now(timezone.utc)}}
+                {"$set": {"daily_scan_count": 0, "last_reset": datetime.now(timezone.utc)}}
             )
-            user["daily_count"] = 0
+            user["daily_scan_count"] = 0
         
-        remaining = -1 if user.get("is_premium", False) else 5 - user.get("daily_count", 0)
+        remaining = -1 if user.get("is_premium", False) else 5 - user.get("daily_scan_count", 0)
+        
+        # Get today's total calories
+        today = datetime.now(timezone.utc).date().isoformat()
+        meals = await meals_collection.find({
+            "user_identifier": user_identifier,
+            "date": today
+        }).to_list(length=100)
+        
+        today_calories = sum(meal["calories"] for meal in meals)
         
         return {
-            "daily_count": user.get("daily_count", 0),
+            "daily_scan_count": user.get("daily_scan_count", 0),
             "is_premium": user.get("is_premium", False),
-            "remaining_memes": remaining
+            "remaining_scans": remaining,
+            "today_calories": today_calories
         }
     
     except Exception as e:
@@ -402,7 +422,7 @@ async def process_session(request: Request, response: Response, x_session_id: st
                 "picture": user_data.get("picture", ""),
                 "google_id": user_data["id"],
                 "is_premium": False,
-                "daily_count": 0,
+                "daily_scan_count": 0,
                 "last_reset": datetime.now(timezone.utc),
                 "created_at": datetime.now(timezone.utc)
             }
