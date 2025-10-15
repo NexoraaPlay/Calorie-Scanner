@@ -139,8 +139,7 @@ async def scan_food(request: ScanFoodRequest):
         )
         
         user_message = UserMessage(
-            text=prompt,
-            images=[request.image_base64]
+            text=prompt + f"\n\nImage data: {request.image_base64}"
         )
         
         response = await chat.send_message(user_message)
