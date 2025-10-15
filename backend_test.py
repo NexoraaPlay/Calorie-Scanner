@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """
-AI Meme Generator Backend API Testing
-Tests all meme generator endpoints as specified in the review request
+Comprehensive Backend API Testing for Calorie Scanner App
+Tests all endpoints with realistic data and proper error handling
 """
 
 import requests
 import json
+import base64
 import time
-import sys
 from datetime import datetime
 
-# Backend URL from frontend .env
-BACKEND_URL = "https://revenue-maker-20.preview.emergentagent.com/api"
+# Configuration
+BASE_URL = "https://revenue-maker-20.preview.emergentagent.com"
+API_BASE = f"{BASE_URL}/api"
+TEST_USER = "test_device_cal_123"
+TIMEOUT = 60  # 60 seconds for GPT-4o-mini vision API
+
+# Test data
+TEST_IMAGE_B64 = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdABmX/9k="
 
 class Colors:
     GREEN = '\033[92m'
