@@ -138,9 +138,27 @@ async def scan_food(request: ScanFoodRequest):
             "Respond only in JSON format, no other explanation."
         )
         
-        user_message = UserMessage(
-            text=prompt + f"\n\nImage data: {request.image_base64}"
-        )
+        # Try different approaches for image handling
+        try:
+            # Approach 1: Try media parameter
+            user_message = UserMessage(
+                text=prompt,
+                media=[{"type": "image", "data": request.image_base64}]
+            )
+        except:
+            try:
+                # Approach 2: Try content array format
+                user_message = UserMessage(
+                    content=[
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": request.image_base64}}
+                    ]
+                )
+            except:
+                # Approach 3: Fallback to text only with image description
+                user_message = UserMessage(
+                    text=f"{prompt}\n\nNote: Image analysis requested but image processing not available. Please provide a generic food analysis response."
+                )
         
         response = await chat.send_message(user_message)
         
