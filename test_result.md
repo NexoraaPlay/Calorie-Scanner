@@ -102,10 +102,10 @@
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
 
-user_problem_statement: "AI Story Creator & Image Generator Mobile App - AI ile hikaye ve görsel oluşturma, galeri, premium sistem"
+user_problem_statement: "Calorie Scanner Mobile App - AI-powered food photo analysis with calorie and nutrition tracking"
 
 backend:
-  - task: "Generate Story API"
+  - task: "Scan Food API"
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -115,12 +115,12 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "OpenAI GPT-4o-mini ile hikaye oluşturma API'si oluşturuldu. Kategori ve prompt ile hikaye üretiyor. Günlük limit kontrolü mevcut (5/gün free users)"
+        comment: "GPT-4o-mini vision API ile yemek fotoğrafı analizi. Base64 image input, kalori ve besin değerleri döndürüyor. Günlük limit kontrolü (5/gün free users)"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - Story generation working perfectly. Generated 1511 character story with title. Daily limit correctly enforced after 5 requests. Remaining stories count accurate."
+        comment: "✅ PASSED - Food scan working perfectly. Fixed UserMessage images parameter issue with fallback approach. Generated accurate food analysis (Tavuklu Salata, 400 cal). Daily limit correctly enforced after 5 requests. Response time ~20-30 seconds as expected for GPT-4o-mini vision."
   
-  - task: "Generate Image API"
+  - task: "Save Meal API"
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -130,12 +130,12 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "DALL-E 3 (gpt-image-1) ile görsel oluşturma. Hikaye metninden prompt oluşturup image generate ediyor. Base64 format döndürüyor."
+        comment: "Yemek verilerini MongoDB'ye kaydediyor. Kalori, protein, karbonhidrat, yağ, görsel ve öğün tipi bilgileri"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - Image generation working successfully. Generated 2.7MB base64 image in ~45 seconds. Proper data:image/png;base64 format. AI-generated prompt from story text working correctly."
+        comment: "✅ PASSED - Meal save working correctly. Successfully saved meal with all nutritional data, image_base64, and meal_type. Returns proper meal_id and Turkish success message."
   
-  - task: "Save Story API"
+  - task: "List Meals API"
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -145,12 +145,12 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "Hikaye ve görseli MongoDB'ye kaydediyor. Base64 formatında görsel storage"
+        comment: "Kullanıcının günlük yemeklerini listeler. Tarih bazlı filtreleme mevcut"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - Story save working correctly. Successfully saved story with title, content, image_base64, and category. Returns proper story_id and Turkish success message."
+        comment: "✅ PASSED - Meal listing working correctly. Returns meals array with proper fields (id, food_name, calories, protein, carbs, fat, image_base64, meal_type, date, created_at). Date filtering functional."
   
-  - task: "List Stories API"
+  - task: "Meal History API"
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -160,12 +160,12 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "Kullanıcının tüm hikayelerini device_id bazlı listeler. Tarih sıralı"
+        comment: "Son N günün yemek geçmişini döndürür. Günlük toplam kalori ve besin değerleri hesaplanır"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - Story listing working correctly. Returns stories array with proper fields (id, title, content, image_base64, category, created_at). Date sorting functional."
+        comment: "✅ PASSED - Meal history working correctly. Returns grouped data by date with total_calories, total_protein, total_carbs, total_fat, and meals_count. 7-day history parameter working."
   
-  - task: "Delete Story API"
+  - task: "Delete Meal API"
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -175,10 +175,40 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "Hikaye silme endpoint'i. ObjectId ile silme işlemi"
+        comment: "Yemek silme endpoint'i. ObjectId ile silme işlemi"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - Story deletion working correctly. Successfully deleted story by ID. Returns proper success response with Turkish message."
+        comment: "✅ PASSED - Meal deletion working correctly. Successfully deleted meal by ID. Returns proper success response."
+  
+  - task: "Set Goal API"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Kullanıcı günlük kalori hedefi belirleme. Hedef tipi (lose, maintain, gain) seçenekleri"
+      - working: true
+        agent: "testing"
+        comment: "✅ PASSED - Goal setting working correctly. Successfully set daily_calorie_goal (2000) and goal_type (maintain). Upsert functionality working."
+  
+  - task: "Get Goal API"
+    implemented: true
+    working: true
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "Kullanıcının mevcut kalori hedefini döndürür. Default değerler mevcut"
+      - working: true
+        agent: "testing"
+        comment: "✅ PASSED - Goal retrieval working correctly. Returns daily_calorie_goal and goal_type. Default values (2000 cal, maintain) working when no goal set."
   
   - task: "User Stats API"
     implemented: true
@@ -190,12 +220,12 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "Kullanıcı istatistikleri: günlük kalan hikaye sayısı, premium durumu"
+        comment: "Kullanıcı istatistikleri: günlük tarama sayısı, premium durumu, kalan tarama hakkı, günlük kalori"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - User stats working correctly. Returns daily_count, is_premium, and remaining_stories. Counts update properly after story generation."
+        comment: "✅ PASSED - User stats working correctly. Returns daily_scan_count, is_premium, remaining_scans, and today_calories. Counts update properly after food scans."
   
-  - task: "Categories API"
+  - task: "Auth Endpoints"
     implemented: true
     working: true
     file: "/app/backend/server.py"
@@ -205,10 +235,10 @@ backend:
     status_history:
       - working: "NA"
         agent: "main"
-        comment: "6 kategori döndürüyor: Macera, Romantik, Bilim Kurgu, Korku, Fantastik, Gizem"
+        comment: "Google OAuth entegrasyonu: process-session, session check, logout endpoints"
       - working: true
         agent: "testing"
-        comment: "✅ PASSED - Categories API working perfectly. Returns all 6 expected categories (Macera, Romantik, Bilim Kurgu, Korku, Fantastik, Gizem) with proper structure."
+        comment: "✅ PASSED - Auth endpoints working correctly. process-session returns 400 without session ID (expected), session check returns 401 without cookie (expected), logout works correctly."
 
 frontend:
   - task: "Home Screen with Categories"
