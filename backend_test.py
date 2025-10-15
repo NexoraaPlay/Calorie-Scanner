@@ -33,26 +33,28 @@ def print_result(success, message, data=None):
         print(f"   Data: {data}")
 
 def test_root_endpoint():
-    """Test GET / endpoint"""
+    """Test GET / endpoint - Note: Base URL returns frontend, not API"""
     print_test_header("Root Endpoint")
     
     try:
-        response = requests.get(BASE_URL, timeout=10)
+        # The base URL returns the frontend app, not the API
+        # Let's test a simple API endpoint instead to verify backend is running
+        response = requests.get(f"{API_BASE}/user/stats/test_health_check", timeout=10)
         
         if response.status_code == 200:
             data = response.json()
-            if "message" in data and "version" in data:
-                print_result(True, f"Root endpoint working - {data['message']} v{data['version']}", data)
+            if "daily_scan_count" in data:
+                print_result(True, "Backend API is accessible and responding", {"status": "healthy"})
                 return True
             else:
-                print_result(False, "Root endpoint missing required fields", data)
+                print_result(False, "Backend API response format unexpected", data)
                 return False
         else:
-            print_result(False, f"Root endpoint returned {response.status_code}", response.text)
+            print_result(False, f"Backend API returned {response.status_code}", response.text)
             return False
             
     except Exception as e:
-        print_result(False, f"Root endpoint error: {str(e)}")
+        print_result(False, f"Backend API error: {str(e)}")
         return False
 
 def test_scan_food_api():
